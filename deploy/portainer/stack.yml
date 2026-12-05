@@ -1,0 +1,117 @@
+version: "3.7"
+
+# Membrium — Area de Membros (IluminCloud)
+# Dominio: membros.devlist.com.br | Padrao DevList (Swarm + Traefik + minha_rede)
+# App fixada: ghcr v1.4.8 @digest | PG 14-alpine (vendor) | Redis 7-alpine (auth)
+
+services:
+  membrium:
+    image: ghcr.io/ilumincloud-applications/membrium:1.4.8@sha256:818e131a5e046e99c6c30718221322cc49e90c5791d9a347d5ee35215d9fb508
+    environment:
+      DATABASE_URL: "postgresql://postgres:${MEMBRIUM_DB_PASSWORD}@postgres:5432/membriumwl"
+      DB_PASSWORD: "${MEMBRIUM_DB_PASSWORD}"
+      SECRET_KEY: "${MEMBRIUM_SECRET_KEY}"
+      REDIS_URL: "redis://:${MEMBRIUM_REDIS_PASSWORD}@redis:6379/0"
+      CUSTOM_DOMAIN: "membros.devlist.com.br"
+    volumes:
+      - membrium_uploads:/app/backend/static/uploads
+    networks:
+      - minha_rede
+      - membrium_internal
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      restart_policy:
+        condition: any
+        delay: 5s
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+      labels:
+        - traefik.enable=true
+        - traefik.docker.network=minha_rede
+        - traefik.http.routers.membrium.rule=Host(`membros.devlist.com.br`)
+        - traefik.http.routers.membrium.entrypoints=websecure
+        - traefik.http.routers.membrium.tls=true
+        - traefik.http.routers.membrium.tls.certresolver=letsencryptresolver
+        - traefik.http.services.membrium.loadbalancer.server.port=80
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1/api/auth/check-install', timeout=5)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  postgres:
+    image: postgres:14-alpine@sha256:e7d9e6aac7fe3232f7661da103aebc0ce38b04105b46af5e9edd5ef6bc343f20
+    environment:
+      POSTGRES_DB: "membriumwl"
+      POSTGRES_USER: "postgres"
+      POSTGRES_PASSWORD: "${MEMBRIUM_DB_PASSWORD}"
+    volumes:
+      - membrium_pg_data:/var/lib/postgresql/data
+    networks:
+      - membrium_internal
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      restart_policy:
+        condition: any
+        delay: 5s
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d membriumwl"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ["sh", "-c", "exec redis-server --requirepass \"${MEMBRIUM_REDIS_PASSWORD}\" --appendonly yes"]
+    environment:
+      MEMBRIUM_REDIS_PASSWORD: "${MEMBRIUM_REDIS_PASSWORD}"
+    volumes:
+      - membrium_redis_data:/data
+    networks:
+      - membrium_internal
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      restart_policy:
+        condition: any
+        delay: 5s
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 192M
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$MEMBRIUM_REDIS_PASSWORD\" ping | grep PONG"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  membrium_pg_data:
+  membrium_uploads:
+  membrium_redis_data:
+
+networks:
+  minha_rede:
+    external: true
+    name: minha_rede
+  membrium_internal:
+    driver: overlay
+    internal: true
